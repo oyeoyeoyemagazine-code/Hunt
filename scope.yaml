@@ -1,1 +1,11 @@
-
+program: capitalone
+max_rps: 2
+in_scope:
+  - "capitalone.com"
+  - "*.capitalone.com"
+  - "*.capitalone.ca"
+  - "*.capitalonegslbex.com"
+  - "*.capitaloneshopping.com"
+out_of_scope:
+  - "api-an.capitalone.com/private/907765/digital-intake/"
+  - "api-an.capitalone.com/private/1289118/sdu/*"
