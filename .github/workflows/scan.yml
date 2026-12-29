@@ -1,0 +1,50 @@
+name: hunt
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      hosts_override:
+        description: "Comma-separated hosts, smoke test only"
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+  models: read
+
+jobs:
+  recon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.22" }
+      - name: install pinned
+        run: |
+          go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.6
+          go install github.com/projectdiscovery/dnsx/cmd/dnsx@v1.2.1
+          go install github.com/projectdiscovery/httpx/cmd/httpx@v1.6.10
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+      - name: deps
+        run: pip install pyyaml
+      - name: recon
+        run: |
+          mkdir -p out
+          if [ -n "${{ inputs.hosts_override }}" ]; then
+            printf '%s\n' "${{ inputs.hosts_override }}" | tr ',' '\n' | sed 's/ //g' > out/subs.txt
+          else
+            yq -r '.in_scope[]' scope.yaml | sed 's/^\*\.//' | while read -r root; do
+              subfinder -d "$root" -silent
+            done | sort -u > out/subs.txt
+          fi
+          dnsx -l out/subs.txt -silent -a > out/resolved.txt || true
+          cut -d' ' -f1 out/resolved.txt | httpx -silent -rl 2 -o out/live.txt || true
+      - name: triage
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 agent.py
+      - uses: peter-evans/create-issue-from-file@v5
+        with:
+          title: "leads ${{ github.run_id }}"
+          content-filepath: out/issue.md
