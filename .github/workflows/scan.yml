@@ -7,6 +7,10 @@ on:
       hosts_override:
         description: "Comma-separated hosts, smoke test only"
         required: false
+      program:
+        description: "capitalone or nubank"
+        default: "capitalone"
+        required: true
 
 permissions:
   contents: read
@@ -31,6 +35,10 @@ jobs:
       - name: recon
         run: |
           mkdir -p out
+          P="${{ inputs.program }}"
+          if [ -z "$P" ]; then P=capitalone; fi
+          cp "scope-$P.yaml" scope.yaml
+          cat scope.yaml
           if [ -n "${{ inputs.hosts_override }}" ]; then
             printf '%s\n' "${{ inputs.hosts_override }}" | tr ',' '\n' | sed 's/ //g' > out/subs.txt
           else
