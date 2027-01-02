@@ -1,10 +1,7 @@
 import fnmatch
-import json
 import os
 import pathlib
-import urllib.error
 import urllib.parse
-import urllib.request
 
 import yaml
 
@@ -19,17 +16,18 @@ with scope_path.open() as scope_file:
     S = yaml.safe_load(scope_file) or {}
 
 OOS, INS, CAP = S.get("out_of_scope", []), S.get("in_scope", []), 30
-URL = "https://models.github.ai/inference/chat/completions"
-MODELS = [os.environ.get("MODEL") or "openai/gpt-4o", "openai/gpt-4o-mini"]
 
 
 def normalize_target(value):
     value = value.strip()
     if "://" not in value:
         value = "//" + value
-    parsed = urllib.parse.urlsplit(value)
-    host = (parsed.hostname or "").lower().rstrip(".")
-    path = "/" + parsed.path.lstrip("/") if parsed.path else ""
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        path = "/" + parsed.path.lstrip("/") if parsed.path else ""
+    except (UnicodeError, ValueError):
+        host, path = "", ""
     return host, path, host + path
 
 
@@ -55,42 +53,42 @@ def ok(host):
     return any(fnmatch.fnmatch(h, str(pattern).lower().rstrip("/")) for pattern in INS)
 
 
-def ask(prompt, model):
-    body = json.dumps({
-        "model": model,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "user", "content": prompt}],
-    }).encode()
-    req = urllib.request.Request(URL, data=body, headers={
-        "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            raw = r.read().decode("utf-8", "replace").strip()
-    except urllib.error.HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code}: {e.read()[:200]!r}")
-    if not raw:
-        raise RuntimeError("empty response body")
-    return raw
+def triage(host):
+    h = normalize_target(host)[0]
+    labels = h.split(".")
 
+    priority_terms = (
+        "auth", "login", "sso", "account", "accounts",
+        "kyc", "statement", "statements", "otp", "payment",
+    )
+    high_terms = ("api", "gateway", "mobile", "app", "actuator")
 
-def parse_leads(raw):
-    payload = json.loads(raw)
-    if isinstance(payload, dict) and "choices" in payload:
-        content = payload["choices"][0]["message"]["content"]
-        payload = json.loads(content) if isinstance(content, str) else content
-    if not isinstance(payload, dict):
-        return []
-    leads = payload.get("leads", [])
-    if not isinstance(leads, list):
-        return []
-    return [
-        lead for lead in leads
-        if isinstance(lead, dict) and isinstance(lead.get("host"), str)
-    ]
+    if any(term in h for term in priority_terms):
+        return {
+            "host": host,
+            "why": "Host name suggests authentication, account, or sensitive workflow surfaces",
+            "check": "Review exposed authentication and account flows within the published bounty scope",
+            "tier": "high",
+        }
+    if any(term in h for term in high_terms):
+        return {
+            "host": host,
+            "why": "Host name suggests an API or application boundary",
+            "check": "Review public API behavior and configuration exposure within the published bounty scope",
+            "tier": "medium",
+        }
+    if len(labels) <= 3:
+        tier = "medium"
+        why = "Top-level or concise branded host"
+    else:
+        tier = "low"
+        why = "Subdomain name has no strong sensitive-workflow indicator"
+    return {
+        "host": host,
+        "why": why,
+        "check": "Confirm ownership and scope, then perform passive/manual review",
+        "tier": tier,
+    }
 
 live_path = pathlib.Path("out/live.txt")
 raw_hosts = live_path.read_text().splitlines() if live_path.exists() else []
@@ -107,30 +105,8 @@ if not hosts:
     out.write_text("No in-scope live hosts survived filtering.\n")
     raise SystemExit(0)
 
-prompt = f"""Rank these hosts for a bank bounty by likely payout.
-Prefer exposed Spring actuator, IDOR on account/resource IDs, auth/OTP logic, KYC and statement endpoints.
-Return JSON: {{"leads":[{{"host":...,"why":...,"check":...,"tier":...}}]}}
-Hosts: {hosts}"""
-
-leads = []
-allowed_hosts = {normalize_target(host)[0] for host in hosts}
-for m in MODELS:
-    try:
-        leads = parse_leads(ask(prompt, m))
-        leads = [
-            lead for lead in leads
-            if normalize_target(lead["host"])[0] in allowed_hosts
-            and ok(lead["host"])
-        ]
-        if leads:
-            print(f"triage ok via {m}")
-            break
-    except Exception as e:
-        print(f"{m} failed: {e!r}")
-
-if not leads:
-    print("all models failed, falling back to raw host list")
-    leads = [{"host": h, "why": "llm unavailable", "check": "manual review", "tier": "?"} for h in hosts]
+leads = [triage(h) for h in hosts]
+print(f"rule-based triage complete: {len(leads)} leads")
 
 out.write_text(f"scope-checked {len(hosts)} hosts\n")
 for l in leads:
