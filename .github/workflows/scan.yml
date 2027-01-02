@@ -33,19 +33,31 @@ jobs:
       - name: deps
         run: pip install pyyaml
       - name: recon
+        env:
+          HOSTS_OVERRIDE: ${{ inputs.hosts_override }}
+          PROGRAM: ${{ inputs.program }}
         run: |
+          set -euo pipefail
           mkdir -p out
-          P="${{ inputs.program }}"
+          P="$PROGRAM"
           if [ -z "$P" ]; then P=capitalone; fi
+          case "$P" in
+            capitalone|nubank) ;;
+            *) echo "Unsupported program: $P" >&2; exit 2 ;;
+          esac
           cp "scope-$P.yaml" scope.yaml
           cat scope.yaml
-          if [ -n "${{ inputs.hosts_override }}" ]; then
-            printf '%s\n' "${{ inputs.hosts_override }}" | tr ',' '\n' | sed 's/ //g' > out/subs.txt
+          if [ -n "$HOSTS_OVERRIDE" ]; then
+            printf '%s\n' "$HOSTS_OVERRIDE" | tr ',' '\n' | sed 's/ //g' > out/subs.txt
           else
-            yq -r '.in_scope[]' scope.yaml | sed 's/^\*\.//' | while read -r root; do
+            python3 -c 'import yaml; s=yaml.safe_load(open("scope.yaml")) or {}; [print(r) for r in s.get("in_scope", [])]' |
+              sed 's/^\*\.//' |
+              while read -r root; do
               subfinder -d "$root" -silent
             done | sort -u > out/subs.txt
           fi
+          : > out/resolved.txt
+          : > out/live.txt
           dnsx -l out/subs.txt -silent -a > out/resolved.txt || true
           cut -d' ' -f1 out/resolved.txt | httpx -silent -rl 2 -o out/live.txt || true
       - name: triage

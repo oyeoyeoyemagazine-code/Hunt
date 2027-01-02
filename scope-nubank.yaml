@@ -1,0 +1,8 @@
+program: nubank
+max_rps: 2
+in_scope:
+  - "nubank.com.br"
+  - "*.nubank.com.br"
+  - "nubank.com"
+  - "*.nubank.com"
+out_of_scope: []
